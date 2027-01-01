@@ -1,13 +1,28 @@
 #!/usr/bin/env python3
-"""Overlay VSOCB on the pinned Shizuku Next checkout used by CI.
+"""Overlay VSOCB on a fresh Shizuku-Next checkout (tested source: v14.0.48-next).
 
 Run only on a fresh disposable checkout; the upstream source stays attributable.
 """
 import pathlib
 import os
+import re
 import shutil
 import sys
 import xml.etree.ElementTree as ET
+
+if len(sys.argv) != 2:
+    sys.exit("Usage: prepare-integrated.py <fresh Shizuku-Next checkout>")
+
+def patch_once(source, old, new, description):
+    if source.count(old) != 1:
+        raise RuntimeError(f"Incompatible source: expected exactly one {description}")
+    return source.replace(old, new, 1)
+
+def patch_pattern_once(source, pattern, new, description):
+    source, count = re.subn(pattern, lambda _: new, source, flags=re.MULTILINE)
+    if count != 1:
+        raise RuntimeError(f"Incompatible source: expected exactly one {description}")
+    return source
 
 upstream = pathlib.Path(sys.argv[1]).resolve()
 app = pathlib.Path(__file__).resolve().parents[1] / 'app/src/main'
@@ -17,6 +32,21 @@ tools = 'http://schemas.android.com/tools'
 ET.register_namespace('android', android)
 ET.register_namespace('tools', tools)
 attr = lambda name: '{' + android + '}' + name
+
+# Check before copying OCB files. A regular Shizuku checkout, a missing API
+# submodule or a previously overlaid manager must not be patched silently.
+provider = upstream / 'api/provider/src/main/java/rikka/shizuku/ShizukuProvider.java'
+pairing_service = manager / 'src/main/java/moe/shizuku/manager/adb/AdbPairingService.kt'
+for required in (upstream / 'build.gradle', manager / 'build.gradle', provider,
+                 pairing_service, manager / 'proguard-rules.pro',
+                 manager / 'src/main/AndroidManifest.xml'):
+    if not required.is_file():
+        sys.exit(f"Missing {required}. Clone rushiranpise/Shizuku-Next with --recurse-submodules.")
+if 'applicationId = "moe.shizuku.privileged.api"' not in (manager / 'build.gradle').read_text():
+    sys.exit("Expected a fresh compatible Shizuku-Next manager checkout.")
+if 'ShizukuSettings.setAdbPaired(true)' not in pairing_service.read_text():
+    sys.exit("Expected upstream pairing auto-start (use the pinned v14.0.48-next checkout).")
+
 
 for folder in ('java', 'aidl', 'assets', 'jniLibs'):
     src = app / folder
@@ -41,26 +71,27 @@ for f in sorted((vsocb_res / 'drawable').glob('*.xml')):
 # Merge ic_launcher_background color so the adaptive icon has a background
 for colors_xml in (vsocb_res / 'values/colors.xml', vsocb_res / 'values-night/colors.xml'):
     if colors_xml.exists():
-        shutil.copy2(colors_xml, manager_res / colors_xml.parent.name / 'vsocb_colors.xml')
+        dest = manager_res / colors_xml.parent.name / 'vsocb_colors.xml'
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(colors_xml, dest)
 
 # Keep the manager namespace (and its generated R/BuildConfig), but give the
 # combined APK VSOCB's identity. Server/starter derive this ID from :manager.
 gradle = manager / 'build.gradle'
 source = gradle.read_text()
-assert 'applicationId = "moe.shizuku.privileged.api"' in source
-source = source.replace('applicationId = "moe.shizuku.privileged.api"',
-                        'applicationId = "com.bhlnk.ocb"\n        minSdk = 30')
+source = patch_once(source, 'applicationId = "moe.shizuku.privileged.api"',
+                    'applicationId = "com.bhlnk.ocb"\n        minSdk = 30', 'manager applicationId')
 # Store .so uncompressed for 16 KB page-alignment (Android 15+)
-source = source.replace('            useLegacyPackaging = true',
-                        '            useLegacyPackaging = false')
+source = patch_once(source, '            useLegacyPackaging = true',
+                    '            useLegacyPackaging = false', 'native packaging option')
 # Only build for arm64-v8a — skips emulator ABIs, cuts lib/ size and cmake build time
-source = source.replace(
+source = patch_once(source,
     '        externalNativeBuild {\n            cmake {\n                arguments = ["-DANDROID_STL=none"]\n            }\n        }',
-    '        externalNativeBuild {\n            cmake {\n                arguments = ["-DANDROID_STL=none"]\n            }\n        }\n        ndk {\n            abiFilters "arm64-v8a"\n        }')
+    '        externalNativeBuild {\n            cmake {\n                arguments = ["-DANDROID_STL=none"]\n            }\n        }\n        ndk {\n            abiFilters "arm64-v8a"\n        }', 'defaultConfig native build block')
 # Enable R8 shrinking on debug too — Compose deps shrink from ~86 MB to ~15 MB
-source = source.replace(
+source = patch_once(source,
     '        debug {\n            signingConfig = signingConfigs.sign\n        }',
-    '        debug {\n            signingConfig = signingConfigs.sign\n            minifyEnabled = true\n            shrinkResources = true\n            proguardFiles = ["proguard-rules.pro"]\n        }')
+    '        debug {\n            signingConfig = signingConfigs.sign\n            minifyEnabled = true\n            shrinkResources = true\n            proguardFiles = ["proguard-rules.pro"]\n        }', 'debug build type')
 gradle.write_text(source)
 
 # Release signing: set OCB_SIGN=1 and provide signing.properties.
@@ -76,18 +107,15 @@ with gradle.open('a') as out:
 with (manager / 'proguard-rules.pro').open('a') as out:
     out.write('\n-keep class com.bhlnk.ocb.UserService { *; }\n')
 
-# The pinned upstream root script contains Kotlin conditional syntax in Groovy.
+# Use OCB's identity independently of upstream's version (no hard-coded Next number).
 root_gradle = upstream / 'build.gradle'
 source = root_gradle.read_text()
-source = source.replace('${if (isBeta) "-beta" else ""}', '${isBeta ? "-beta" : ""}')
-# Override version to VSOCB's identity (not Shizuku's "14.x.x-next")
-source = source.replace('def baseVersionName = "14.0.32"', 'def baseVersionName = "3.1"')
-source = source.replace(
-    'versionName = "${baseVersionName}${isBeta ? "-beta" : ""}-next"',
-    'versionName = "${baseVersionName}"')
-source = source.replace(
-    'versionCode = gitCommitCount',
-    'versionCode = 3001')
+source = patch_pattern_once(source, r'^def baseVersionName\s*=\s*"[^"\n]+"\s*$',
+                            'def baseVersionName = "3.1"', 'upstream base version')
+source = patch_pattern_once(source, r'^    versionName\s*=\s*[^\n]+$',
+                            '    versionName = "${baseVersionName}"', 'root versionName')
+source = patch_pattern_once(source, r'^    versionCode\s*=\s*gitCommitCount\s*$',
+                            '    versionCode = 3001', 'root versionCode')
 root_gradle.write_text(source)
 
 manifest = manager / 'src/main/AndroidManifest.xml'
@@ -97,7 +125,7 @@ application.set(attr('label'), 'VSOCB')
 application.set(attr('icon'), '@mipmap/ic_launcher')
 application.set(attr('roundIcon'), '@mipmap/ic_launcher')
 application.set(attr('allowBackup'), 'false')
-application.set(attr('extractNativeLibs'), 'true')
+application.attrib.pop(attr('extractNativeLibs'), None)  # AGP controls this via useLegacyPackaging
 # Remove TV banner (references Shizuku's drawable)
 if attr('banner') in application.attrib:
     del application.attrib[attr('banner')]
@@ -116,26 +144,22 @@ ET.SubElement(intent, 'category', {attr('name'): 'android.intent.category.LAUNCH
 tree.write(manifest, encoding='utf-8', xml_declaration=True)
 
 # Provider discovery must target the embedded manager, not an external APK.
-provider = upstream / 'api/provider/src/main/java/rikka/shizuku/ShizukuProvider.java'
 source = provider.read_text()
-assert 'MANAGER_APPLICATION_ID = "moe.shizuku.privileged.api"' in source
-provider.write_text(source.replace('MANAGER_APPLICATION_ID = "moe.shizuku.privileged.api"',
-                                  'MANAGER_APPLICATION_ID = "com.bhlnk.ocb"'))
+provider.write_text(patch_once(source, 'MANAGER_APPLICATION_ID = "moe.shizuku.privileged.api"',
+                               'MANAGER_APPLICATION_ID = "com.bhlnk.ocb"', 'provider manager identity'))
 
 # Both screens share the manager Application and its provider/binder lifecycle.
 activity_file = manager / 'src/main/java/com/bhlnk/ocb/MainActivity.java'
 source = activity_file.read_text()
-source = source.replace('private int transportMode = TM_ADB;',
-                        'private int transportMode = TM_SHIZUKU;')
 # This process IS the manager. Server authorization checks its UID; the client
 # permission dialog is for other apps and must not be requested from itself.
-source = source.replace('return Shizuku.checkSelfPermission();',
-                        'return Shizuku.pingBinder() ? PackageManager.PERMISSION_GRANTED : -1;')
+source = patch_once(source, 'return Shizuku.checkSelfPermission();',
+                    'return Shizuku.pingBinder() ? PackageManager.PERMISSION_GRANTED : -1;',
+                    'OCB integrated transport permission check')
 # Nút "Bắt đầu" riêng không còn cần thiết:
 # khi Exploit được nhấn mà Shizuku chưa chạy, onShizukuNotConnected() sẽ mở pairing.
 shizuku_not_connected_anchor = '    /** Shizuku chưa chạy khi cần transport. Integrated build override để mở pairing tutorial. */\n    private void onShizukuNotConnected() {\n        showShizuku();\n    }'
-assert shizuku_not_connected_anchor in source
-source = source.replace(shizuku_not_connected_anchor,
+source = patch_once(source, shizuku_not_connected_anchor,
 '''    /** Integrated: open AdbPairingTutorialActivity, or show setup guide if wireless debugging is off. */
     private void onShizukuNotConnected() {
         if (isWirelessDebuggingEnabled()) {
@@ -154,11 +178,10 @@ source = source.replace(shizuku_not_connected_anchor,
                         }
                     }).show();
         }
-    }''')
+    }''', 'OCB pairing entry point')
 
 marker = '    private boolean transportReady() {'
-assert marker in source
-source = source.replace(marker, '''    private boolean isWirelessDebuggingEnabled() {
+source = patch_once(source, marker, '''    private boolean isWirelessDebuggingEnabled() {
         try {
             return android.provider.Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0) == 1;
         } catch (Throwable ignored) {
@@ -166,61 +189,18 @@ source = source.replace(marker, '''    private boolean isWirelessDebuggingEnable
         }
     }
 
-''' + marker, 1)
-source = source.replace('Shizuku.unbindUserService(serviceArgs(), connection, true)',
-                        'Shizuku.unbindUserService(serviceArgs(), connection, false)')
+''' + marker, 'OCB transportReady method')
+source = patch_once(source, 'Shizuku.unbindUserService(serviceArgs(), connection, true)',
+                    'Shizuku.unbindUserService(serviceArgs(), connection, false)', 'OCB integrated unbind')
 activity_file.write_text(source)
 
-# ── AdbPairingService: auto-start Shizuku after successful pairing ──────────
-# After pairing succeeds the upstream code only shows a notification with a
-# manual "Start" button. We replace that with an immediate auto-start and
-# navigate back to VSOCB MainActivity, eliminating the extra tap.
-pairing_service = (upstream / 'manager/src/main/java/moe/shizuku/manager/adb/AdbPairingService.kt')
+# Since v14.0.48-next upstream already starts Shizuku on successful pairing.
+# Preserve that lifecycle and notification logic; only return notification taps
+# to OCB instead of the upstream manager screen.
 source = pairing_service.read_text()
-
-# 1. Add ShizukuReceiverStarter import (right after the existing MainAcivity import)
-source = source.replace(
-    'import moe.shizuku.manager.MainActivity\n',
-    'import moe.shizuku.manager.MainActivity\nimport moe.shizuku.manager.receiver.ShizukuReceiverStarter\n')
-
-# 2. After "Pair succeed" log: auto-start Shizuku and return to main screen.
-#    Replace the success branch body before it builds the notification.
-source = source.replace(
-    '        if (success) {\n'
-    '            Log.i(tag, "Pair succeed")\n'
-    '\n'
-    '            title = getString(R.string.notification_adb_pairing_succeed_title)\n'
-    '            text = getString(R.string.notification_adb_pairing_succeed_text)\n'
-    '\n'
-    '            stopSearch()\n',
-    '        if (success) {\n'
-    '            Log.i(tag, "Pair succeed")\n'
-    '            // Auto-start Shizuku immediately — no manual "Start" tap needed.\n'
-    '            ShizukuReceiverStarter.start(this, forceStart = true, userInitiated = true, reason = "pairing-adb")\n'
-    '            // Bring VSOCB MainActivity back to the foreground.\n'
-    '            startActivity(launchIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))\n'
-    '\n'
-    '            title = getString(R.string.notification_adb_pairing_succeed_title)\n'
-    '            text = getString(R.string.notification_adb_pairing_succeed_text)\n'
-    '\n'
-    '            stopSearch()\n')
-
-# 3. Remove the "Start" button from the success notification — Shizuku already
-#    started, so the action is redundant and confusing.
-source = source.replace(
-    '                    if (!success) {\n'
-    '                        addAction(retryNotificationAction)\n'
-    '                    } else {\n'
-    '                        setContentIntent(launchPendingIntent)\n'
-    '                        addAction(startNotificationAction)\n'
-    '                        setAutoCancel(true)\n'
-    '                    }\n',
-    '                    if (!success) {\n'
-    '                        addAction(retryNotificationAction)\n'
-    '                    } else {\n'
-    '                        setContentIntent(launchPendingIntent)\n'
-    '                        setAutoCancel(true)\n'
-    '                    }\n')
-
+if source.count('ShizukuReceiverStarter.start(') != 1:
+    raise RuntimeError("Unexpected upstream pairing start flow; review compatibility")
+source = patch_once(source, 'import moe.shizuku.manager.MainActivity\n',
+                    'import com.bhlnk.ocb.MainActivity\n', 'pairing notification activity')
 pairing_service.write_text(source)
-print('Prepared integrated VSOCB manager, pairing, starter and server sources')
+print('Prepared integrated VSOCB manager (upstream pairing lifecycle preserved)')

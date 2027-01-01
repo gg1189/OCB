@@ -1,5 +1,7 @@
 # OCB — OTA Control Bridge
 
+**English** | [繁體中文](README.zh-TW.md)
+
 A minimal Android app that installs A/B OTA packages on OPPO/Realme devices using an exploited `uid=0` context delivered through a kernel exploit, without requiring an unlocked bootloader.
 
 ---
@@ -104,6 +106,7 @@ OCB/
 │       ├── java/com/bhlnk/ocb/
 │       │   ├── MainActivity.java      # UI + OTA flow
 │       │   ├── UserService.java       # Shizuku UserService (privileged ops)
+│       │   ├── ImagePackageVerifier.java # Read-only image package checks
 │       │   └── AdbBridge.java         # ADB shell transport (fallback)
 │       ├── aidl/com/bhlnk/ocb/
 │       │   ├── IUserService.aidl      # Service interface
@@ -114,10 +117,24 @@ OCB/
 │       └── AndroidManifest.xml
 ├── Shizuku-API/                       # Shizuku client library (git submodule)
 └── scripts/
-    └── build.sh                       # Standalone build (no Gradle)
+    ├── build.sh                       # Standalone build (no Gradle)
+    └── prepare-integrated.py          # Shizuku-Next overlay
 ```
 
 ---
+
+## Image packages (verification only)
+
+The **Images** button on Local Update accepts a ZIP or a folder containing
+`manifest.json` and `images/*.img`. It checks schema version 2, required
+partition declarations, image sizes, SHA-256 values, duplicates and declared
+logical group capacity. Images are streamed without unpacking them to storage.
+The existing ROM picker and OTA installation flow are unchanged.
+
+A successful check establishes consistency with the supplied manifest, not
+authenticity, partition compatibility or safe installation. This mode does
+not write partitions, change slots or install the image package. A supported
+device-specific flashing backend and compatibility checks are still required.
 
 ## Building
 
@@ -178,19 +195,37 @@ adb install -r build/VSOCB-3.2.apk
 
 ## Integrated Build (Shizuku Next)
 
-For a combined APK that embeds the Shizuku server (no separate Shizuku app required):
+For a combined APK that embeds the Shizuku server (no separate Shizuku app required),
+use [Shizuku-Next v14.0.48-next](https://github.com/rushiranpise/Shizuku-Next/releases/tag/v14.0.48-next)
+(commit `27e261b58e019659eda02f48ce89ac27d2b3e67e`), not the original RikkaApps/Shizuku repository.
+
+Integrated build prerequisites (distinct from the standalone build):
+JDK 21, Android SDK API 36, build-tools 37.0.0, NDK 29.0.14206865,
+CMake 3.31.0 or newer, Python 3, and Git. The upstream Gradle wrapper uses 8.14.
 
 ```bash
-# Clone Shizuku Next alongside OCB
-git clone https://github.com/RikkaApps/Shizuku .integrated-cache/shizuku-next
+# Clone the pinned release with its API submodule next to OCB.
+git clone --recurse-submodules --branch v14.0.48-next \
+  https://github.com/rushiranpise/Shizuku-Next.git .integrated-cache/shizuku-next
 
-# Overlay OCB onto it
+# Overlay OCB once on a fresh checkout.
 python3 scripts/prepare-integrated.py .integrated-cache/shizuku-next
 
-# Build with Gradle
+# Build the combined debug APK.
 cd .integrated-cache/shizuku-next
 ./gradlew :manager:assembleDebug
 ```
+
+The APK is under `manager/build/outputs/apk/debug/`. The integrated overlay retains
+upstream's pairing auto-start flow and returns the pairing notification to OCB.
+The overlay fails if it encounters incompatible source anchors or an already
+patched checkout. Use a new disposable checkout for each clean overlay, and
+review/test the script against any later upstream release before changing the pin.
+
+The script retains VSOCB's application ID, version identity, and arm64 target.
+Overlay source checks were performed against v14.0.48-next; an end-to-end APK
+build and on-device pairing test are still required.
+
 
 ---
 
