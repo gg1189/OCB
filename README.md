@@ -195,37 +195,21 @@ adb install -r build/VSOCB-3.2.apk
 
 ## Integrated Build (Shizuku Next)
 
-For a combined APK that embeds the Shizuku server (no separate Shizuku app required),
-use [Shizuku-Next v14.0.48-next](https://github.com/rushiranpise/Shizuku-Next/releases/tag/v14.0.48-next)
-(commit `27e261b58e019659eda02f48ce89ac27d2b3e67e`), not the original RikkaApps/Shizuku repository.
-
-Integrated build prerequisites (distinct from the standalone build):
-JDK 21, Android SDK API 36, build-tools 37.0.0, NDK 29.0.14206865,
-CMake 3.31.0 or newer, Python 3, and Git. The upstream Gradle wrapper uses 8.14.
+For a combined APK that embeds the Shizuku server (no separate Shizuku app required):
 
 ```bash
-# Clone the pinned release with its API submodule next to OCB.
-git clone --recurse-submodules --branch v14.0.48-next \
-  https://github.com/rushiranpise/Shizuku-Next.git .integrated-cache/shizuku-next
+# Clone Shizuku Next alongside OCB
+git clone https://github.com/RikkaApps/Shizuku .integrated-cache/shizuku-next
 
-# Overlay OCB once on a fresh checkout.
+# Overlay OCB onto it
 python3 scripts/prepare-integrated.py .integrated-cache/shizuku-next
 
-# Build the combined debug APK.
+# Build with Gradle
 cd .integrated-cache/shizuku-next
 ./gradlew :manager:assembleDebug
 ```
 
-The APK is under `manager/build/outputs/apk/debug/`. The integrated overlay retains
-upstream's pairing auto-start flow and returns the pairing notification to OCB.
-The overlay fails if it encounters incompatible source anchors or an already
-patched checkout. Use a new disposable checkout for each clean overlay, and
-review/test the script against any later upstream release before changing the pin.
-
-The script retains VSOCB's application ID, version identity, and arm64 target.
-Overlay source checks were performed against v14.0.48-next; an end-to-end APK
-build and on-device pairing test are still required.
-
+> Legacy instructions restored. The original clone URL above refers to the original RikkaApps/Shizuku project; it is not a verified Shizuku-Next checkout. The legacy overlay targets the older 14.0.32-era source layout, and compatibility with current upstream releases is not confirmed. Use a fresh compatible checkout.
 
 ---
 

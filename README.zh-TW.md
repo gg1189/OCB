@@ -52,16 +52,10 @@ OCB 是一個 Android 應用程式，供相容的 OPPO／Realme A/B 分區裝置
 
 ### 整合版本（Integrated）
 
-| 項目 | 要求 |
-|---|---|
-| Shizuku-Next | [v14.0.48-next](https://github.com/rushiranpise/Shizuku-Next/releases/tag/v14.0.48-next) |
-| JDK | 21 |
-| Android SDK | API 36 |
-| Build Tools | 37.0.0 |
-| NDK | 29.0.14206865 |
-| CMake | 3.31.0 或以上 |
-| Gradle Wrapper | 8.14（上游提供） |
-| 其他 | Git、Python 3 |
+已還原原有 Integrated Build 腳本，不再固定使用新版 Shizuku-Next。
+請依照相容的上游 Checkout 所要求的 JDK、SDK、NDK、CMake 和 Gradle 版本配置環境。
+此外需安裝 Git 與 Python 3。
+
 
 ---
 
@@ -176,40 +170,24 @@ adb install -r build/VSOCB-3.2.apk
 
 ## Integrated Build（Shizuku-Next 整合版）
 
-此版本將 OCB 與 Shizuku-Next Server 整合為一個 APK，不必另外安裝 Shizuku。
+原有整合版本將 OCB 與 Shizuku Server 合併為一個 APK，不必另外安裝 Shizuku。
+目前已還原舊有整合腳本（原先針對 14.0.32 時期的上游結構），不再採用新版升級設定。
 
-目前固定使用 **v14.0.48-next**（Commit `27e261b58e019659eda02f48ce89ac27d2b3e67e`）。請使用 `rushiranpise/Shizuku-Next` 倉庫，而不是原版 `RikkaApps/Shizuku`。
-
-在 OCB 專案目錄執行：
+以下是還原後的原有 README 指令：
 
 ```bash
-# 下載固定版本及其 API Submodule
-git clone --recurse-submodules --branch v14.0.48-next \
-  https://github.com/rushiranpise/Shizuku-Next.git .integrated-cache/shizuku-next
-
-# 在全新上游 Checkout 套用 OCB
+git clone https://github.com/RikkaApps/Shizuku .integrated-cache/shizuku-next
 python3 scripts/prepare-integrated.py .integrated-cache/shizuku-next
-
-# 編譯整合版本 Debug APK
 cd .integrated-cache/shizuku-next
 ./gradlew :manager:assembleDebug
 ```
 
-APK 輸出目錄：
+> 以上原有 Clone URL 指向 RikkaApps 原版 Shizuku，而非已驗證的 Shizuku-Next Checkout。
+> 舊腳本與目前上游版本的相容性尚未確認。請先準備全新且相容的 Checkout，勿重複套用 Patch。
 
-`manager/build/outputs/apk/debug/`
+Windows PowerShell 可用 `py` 和 `.\gradlew.bat :manager:assembleDebug`。
+Windows UTF-8 編碼修正仍保留。完整 APK 編譯及真機配對未經重新測試。
 
-在 Windows PowerShell 中可使用 `python` 及 `gradlew.bat :manager:assembleDebug`；Clone 指令請寫成一行，或使用 PowerShell 的續行語法。
-
-### 整合版本特點
-
-- 保留 VSOCB 的 Application ID、版本資訊及 arm64-v8a 目標架構。
-- 保留 Shizuku-Next 最新原生配對成功後的自動啟動流程，避免重複啟動。
-- 配對通知返回 OCB 介面。
-- 原有 OTA 與 Images 驗證模式共用同一個 APK。
-- Overlay 遇到不相容原始碼或已套用 Patch 的 Checkout 時會報錯。重新建置前請準備全新的上游工作目錄。
-
-**測試狀態：** 已在 v14.0.48-next 原始碼測試 Overlay 並確認兩個功能入口均保留；完整 Android APK 編譯及真機配對仍需驗證。
 
 ---
 
