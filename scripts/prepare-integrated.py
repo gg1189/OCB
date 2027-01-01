@@ -42,9 +42,9 @@ for required in (upstream / 'build.gradle', manager / 'build.gradle', provider,
                  manager / 'src/main/AndroidManifest.xml'):
     if not required.is_file():
         sys.exit(f"Missing {required}. Clone rushiranpise/Shizuku-Next with --recurse-submodules.")
-if 'applicationId = "moe.shizuku.privileged.api"' not in (manager / 'build.gradle').read_text():
+if 'applicationId = "moe.shizuku.privileged.api"' not in (manager / 'build.gradle').read_text(encoding='utf-8'):
     sys.exit("Expected a fresh compatible Shizuku-Next manager checkout.")
-if 'ShizukuSettings.setAdbPaired(true)' not in pairing_service.read_text():
+if 'ShizukuSettings.setAdbPaired(true)' not in pairing_service.read_text(encoding='utf-8'):
     sys.exit("Expected upstream pairing auto-start (use the pinned v14.0.48-next checkout).")
 
 
@@ -78,7 +78,7 @@ for colors_xml in (vsocb_res / 'values/colors.xml', vsocb_res / 'values-night/co
 # Keep the manager namespace (and its generated R/BuildConfig), but give the
 # combined APK VSOCB's identity. Server/starter derive this ID from :manager.
 gradle = manager / 'build.gradle'
-source = gradle.read_text()
+source = gradle.read_text(encoding='utf-8')
 source = patch_once(source, 'applicationId = "moe.shizuku.privileged.api"',
                     'applicationId = "com.bhlnk.ocb"\n        minSdk = 30', 'manager applicationId')
 # Store .so uncompressed for 16 KB page-alignment (Android 15+)
@@ -92,31 +92,31 @@ source = patch_once(source,
 source = patch_once(source,
     '        debug {\n            signingConfig = signingConfigs.sign\n        }',
     '        debug {\n            signingConfig = signingConfigs.sign\n            minifyEnabled = true\n            shrinkResources = true\n            proguardFiles = ["proguard-rules.pro"]\n        }', 'debug build type')
-gradle.write_text(source)
+gradle.write_text(source, encoding='utf-8')
 
 # Release signing: set OCB_SIGN=1 and provide signing.properties.
 # Debug builds use the default debug keystore.
 sign_release = os.environ.get('OCB_SIGN') == '1'
-with gradle.open('a') as out:
+with gradle.open('a', encoding='utf-8') as out:
     if not sign_release:
         out.write('\nandroid.buildTypes.release.signingConfig = null\n')
     if os.environ.get('VSOCB_VERSION_CODE'):
         code = 3000 + int(os.environ['VSOCB_VERSION_CODE'])
         out.write(f'android.defaultConfig.versionCode = {code}\n')
         out.write('android.defaultConfig.versionName = "3.1"\n')
-with (manager / 'proguard-rules.pro').open('a') as out:
+with (manager / 'proguard-rules.pro').open('a', encoding='utf-8') as out:
     out.write('\n-keep class com.bhlnk.ocb.UserService { *; }\n')
 
 # Use OCB's identity independently of upstream's version (no hard-coded Next number).
 root_gradle = upstream / 'build.gradle'
-source = root_gradle.read_text()
+source = root_gradle.read_text(encoding='utf-8')
 source = patch_pattern_once(source, r'^def baseVersionName\s*=\s*"[^"\n]+"\s*$',
                             'def baseVersionName = "3.1"', 'upstream base version')
 source = patch_pattern_once(source, r'^    versionName\s*=\s*[^\n]+$',
                             '    versionName = "${baseVersionName}"', 'root versionName')
 source = patch_pattern_once(source, r'^    versionCode\s*=\s*gitCommitCount\s*$',
                             '    versionCode = 3001', 'root versionCode')
-root_gradle.write_text(source)
+root_gradle.write_text(source, encoding='utf-8')
 
 manifest = manager / 'src/main/AndroidManifest.xml'
 tree = ET.parse(manifest)
@@ -144,13 +144,13 @@ ET.SubElement(intent, 'category', {attr('name'): 'android.intent.category.LAUNCH
 tree.write(manifest, encoding='utf-8', xml_declaration=True)
 
 # Provider discovery must target the embedded manager, not an external APK.
-source = provider.read_text()
+source = provider.read_text(encoding='utf-8')
 provider.write_text(patch_once(source, 'MANAGER_APPLICATION_ID = "moe.shizuku.privileged.api"',
-                               'MANAGER_APPLICATION_ID = "com.bhlnk.ocb"', 'provider manager identity'))
+                               'MANAGER_APPLICATION_ID = "com.bhlnk.ocb"', 'provider manager identity'), encoding='utf-8')
 
 # Both screens share the manager Application and its provider/binder lifecycle.
 activity_file = manager / 'src/main/java/com/bhlnk/ocb/MainActivity.java'
-source = activity_file.read_text()
+source = activity_file.read_text(encoding='utf-8')
 # This process IS the manager. Server authorization checks its UID; the client
 # permission dialog is for other apps and must not be requested from itself.
 source = patch_once(source, 'return Shizuku.checkSelfPermission();',
@@ -192,15 +192,15 @@ source = patch_once(source, marker, '''    private boolean isWirelessDebuggingEn
 ''' + marker, 'OCB transportReady method')
 source = patch_once(source, 'Shizuku.unbindUserService(serviceArgs(), connection, true)',
                     'Shizuku.unbindUserService(serviceArgs(), connection, false)', 'OCB integrated unbind')
-activity_file.write_text(source)
+activity_file.write_text(source, encoding='utf-8')
 
 # Since v14.0.48-next upstream already starts Shizuku on successful pairing.
 # Preserve that lifecycle and notification logic; only return notification taps
 # to OCB instead of the upstream manager screen.
-source = pairing_service.read_text()
+source = pairing_service.read_text(encoding='utf-8')
 if source.count('ShizukuReceiverStarter.start(') != 1:
     raise RuntimeError("Unexpected upstream pairing start flow; review compatibility")
 source = patch_once(source, 'import moe.shizuku.manager.MainActivity\n',
                     'import com.bhlnk.ocb.MainActivity\n', 'pairing notification activity')
-pairing_service.write_text(source)
+pairing_service.write_text(source, encoding='utf-8')
 print('Prepared integrated VSOCB manager (upstream pairing lifecycle preserved)')
