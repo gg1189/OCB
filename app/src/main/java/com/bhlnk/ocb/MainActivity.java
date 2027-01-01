@@ -62,6 +62,10 @@ public class MainActivity extends Activity {
     private static final int REQUEST_SAVE_JSON   = 1003;
     private static final int REQUEST_PICK_CERT   = 1004;
     private static final int REQUEST_PICK_TIMER  = 1005;
+    private static final int REQUEST_PICK_IMAGE_ZIP = 1006;
+    private static final int REQUEST_PICK_IMAGE_DIR = 1007;
+    private java.util.concurrent.atomic.AtomicBoolean imageVerification;
+    private android.app.ProgressDialog imageVerificationDialog;
 
     // ── Settings ──────────────────────────────────────────────────────────
     private static final int CERT_STOCK  = 1;
@@ -796,6 +800,11 @@ public class MainActivity extends Activity {
 
         View infoRomSpacer = new View(this);
         topRow.addView(infoRomSpacer, new LinearLayout.LayoutParams(dp(6), 0));
+
+        TextView imagePickBtn = button("Images", () -> openImagePicker());
+        imagePickBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
+        topRow.addView(imagePickBtn, new LinearLayout.LayoutParams(-2, -2));
+        topRow.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 0));
 
         romPickBtn = button("ROM", () -> openFilePicker());
         romPickBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
@@ -1680,6 +1689,8 @@ LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(-1, -2);
 
     @Override
     protected void onDestroy() {
+        if (imageVerification != null) imageVerification.set(true);
+        if (imageVerificationDialog != null) { imageVerificationDialog.dismiss(); imageVerificationDialog = null; }
         super.onDestroy();
         Shizuku.removeBinderReceivedListener(shizukuBinderListener);
         Shizuku.removeBinderDeadListener(shizukuBinderDeadListener);
@@ -4685,6 +4696,76 @@ LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(-1, -2);
         catch (Throwable t) { toast("Cannot open file picker: " + t.getMessage()); }
     }
 
+    private void openImagePicker() {
+        if (imageVerification != null) {
+            toast("Image verification already running");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Verify image package")
+                .setItems(new String[]{"Select ZIP", "Select folder (manifest.json + images)"}, (dialog, which) -> {
+                    Intent intent;
+                    if (which == 0) {
+                        intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                    } else {
+                        intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    }
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try {
+                        startActivityForResult(intent, which == 0 ? REQUEST_PICK_IMAGE_ZIP : REQUEST_PICK_IMAGE_DIR);
+                    } catch (Exception e) {
+                        toast("Cannot open image picker: " + e.getMessage());
+                    }
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void verifyImagePackage(Uri uri, boolean folder) {
+        if (imageVerification != null) return;
+        final java.util.concurrent.atomic.AtomicBoolean cancel = new java.util.concurrent.atomic.AtomicBoolean();
+        imageVerification = cancel;
+        android.app.ProgressDialog progress = new android.app.ProgressDialog(this);
+        imageVerificationDialog = progress;
+        progress.setTitle("Verifying image package");
+        progress.setMessage("Reading manifest and images…");
+        progress.setIndeterminate(true);
+        progress.setCancelable(false);
+        progress.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel", (d, w) -> cancel.set(true));
+        progress.show();
+        new Thread(() -> {
+            String message;
+            boolean success;
+            try {
+                ImagePackageVerifier.Progress callback = (name, bytes) ->
+                        ui.post(() -> {
+                            if (!cancel.get() && !isFinishing() && !isDestroyed() && progress.isShowing())
+                                progress.setMessage(name + "\n" + (bytes >> 20) + " MiB read");
+                        });
+                ImagePackageVerifier.Result result = folder
+                        ? ImagePackageVerifier.verifyFolder(getContentResolver(), uri, cancel, callback)
+                        : ImagePackageVerifier.verifyZip(getContentResolver(), uri, cancel, callback);
+                success = true;
+                message = result.summary();
+            } catch (Exception e) {
+                success = false;
+                message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            final boolean ok = success;
+            final String details = message;
+            ui.post(() -> {
+                if (imageVerification == cancel) { imageVerification = null; imageVerificationDialog = null; }
+                if (isFinishing() || isDestroyed()) return;
+                if (progress.isShowing()) progress.dismiss();
+                if (cancel.get()) { toast("Image verification cancelled"); return; }
+                new AlertDialog.Builder(this)
+                        .setTitle(ok ? "Image integrity verified" : "Image verification failed")
+                        .setMessage(details)
+                        .setPositiveButton("OK", null).show();
+            });
+        }, "image-verification").start();
+    }
+
     private void openFilePicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -4702,6 +4783,11 @@ LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(-1, -2);
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PICK_IMAGE_ZIP || requestCode == REQUEST_PICK_IMAGE_DIR) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null)
+                verifyImagePackage(data.getData(), requestCode == REQUEST_PICK_IMAGE_DIR);
+            return;
+        }
         if (requestCode == REQUEST_SAVE_JSON && resultCode == RESULT_OK && data != null && pendingDeviceInfoJson != null) {
             Uri uri = data.getData();
             String json = pendingDeviceInfoJson;

@@ -119,6 +119,19 @@ OCB/
 
 ---
 
+## Image packages (verification only)
+
+The **Images** button on Local Update accepts a ZIP or a folder containing
+`manifest.json` and `images/*.img`. It checks schema version 2, required
+partition declarations, image sizes, SHA-256 values, duplicates and declared
+logical group capacity. Images are streamed without unpacking them to storage.
+The existing ROM picker and OTA installation flow are unchanged.
+
+A successful check establishes consistency with the supplied manifest, not
+authenticity, partition compatibility or safe installation. This mode does
+not write partitions, change slots or install the image package. A supported
+device-specific flashing backend and compatibility checks are still required.
+
 ## Building
 
 ### Prerequisites
